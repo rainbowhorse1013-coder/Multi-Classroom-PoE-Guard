@@ -1,0 +1,19 @@
+# Local environment and generated files
+.venv/
+__pycache__/
+*.py[cod]
+
+# Runtime state and logs
+logs/
+data/
+
+# Local deployment configuration (contains private endpoints/credentials)
+config.json
+.env
+.env.*
+
+# Historical local backups
+.codex-backup-*/
+.*-before-*.py
+
+
