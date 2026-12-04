@@ -998,6 +998,22 @@ class Guard:
                         self.config["room"], settings.get("extended_observation_seconds", 210),
                     )
                 if now >= final_deadline:
+                    all_switches_off = (
+                        direction == "on"
+                        and switch_count > 0
+                        and len(states) == switch_count
+                        and all(
+                            state.sampled_at >= started and self._reached_target(state, "off")
+                            for state in states
+                        )
+                    )
+                    if all_switches_off:
+                        lagging = states
+                        logging.warning(
+                            "[%s] 上课观察期结束，%s 台交换机仍全部关闭，进入开启补发流程",
+                            self.config["room"], switch_count,
+                        )
+                        break
                     unreachable = [state.name for state in states if not state.reachable]
                     snapshot = {
                         state.name: ("不可达" if not state.reachable else f"{state.enabled_ports}/{state.physical_ports}")
@@ -1014,9 +1030,14 @@ class Guard:
                 return
             switch_by_name = {item["name"]: item for item in self.config["switches"]}
             for state in lagging:
+                if self.stop_event.is_set() or not self._transition_is_current(direction, generation):
+                    return
                 fault_event_id = self.daily_reporter.record_fault(state, direction)
                 switch = switch_by_name[state.name]
                 for attempt in range(1, settings["repair_retries"] + 1):
+                    if self.stop_event.is_set() or not self._transition_is_current(direction, generation):
+                        self.daily_reporter.update_repair_result(fault_event_id, "cancelled")
+                        return
                     ok, detail = self.h3c.set_poe(switch, direction == "on")
                     logging.warning("补发 %s 第%s次：%s - %s", state.name, attempt, "成功" if ok else "失败", detail)
                     stable_count = 0
