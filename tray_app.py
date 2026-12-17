@@ -10,7 +10,7 @@ from urllib.request import urlopen
 import pystray
 import tkinter as tk
 from PIL import Image, ImageDraw
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from main import setup_logging
 from web_ui import ExclusiveThreadingHTTPServer, Handler, RUNTIME
@@ -103,7 +103,29 @@ class TrayApp:
         )
         threading.Thread(target=self.tray.run, daemon=True, name="system-tray").start()
         self.root.after(300, self.refresh)
-        self.root.after(900, self.open_web)
+        self.root.after(0, self._start_from_environment)
+
+    def _start_from_environment(self):
+        if RUNTIME.missing_passwords():
+            logging.info("请在服务状态窗口点击「启动后台守护」输入连接密码")
+            return
+        self.start_guard()
+
+    def start_guard(self):
+        if RUNTIME.running:
+            return
+        passwords = {}
+        for service, label in RUNTIME.missing_passwords():
+            password = simpledialog.askstring(
+                "启动后台守护", f"请输入{label}密码", show="*", parent=self.root,
+            )
+            if not password:
+                return
+            passwords[service] = password
+        try:
+            RUNTIME.start(passwords.get("mqtt", ""), passwords.get("ssh", ""))
+        except Exception as exc:
+            messagebox.showerror("后台守护启动失败", str(exc), parent=self.root)
 
     def _bind_fallback_port(self, occupied_port: int):
         for offset in range(1, 101):
@@ -134,6 +156,8 @@ class TrayApp:
         ttk.Label(title_area, text="多教室 PoE Guard", style="Title.TLabel").pack(side="left")
         self.header_status = ttk.Label(title_area, text="● 服务准备中", style="Sub.TLabel")
         self.header_status.pack(side="right")
+        ttk.Button(header, text="启动后台守护", command=self.start_guard).pack(side="left", padx=8, pady=4)
+        ttk.Button(header, text="打开 Web 管理台", command=self.open_web).pack(side="left", padx=8, pady=4)
 
         content = tk.Frame(self.root, bg="#eef3f8", padx=14, pady=12)
         content.pack(fill="both", expand=True)
@@ -221,11 +245,13 @@ class TrayApp:
                 self.tray.icon = self.icon_off
                 self.tray.title = "PoE Guard：Web 管理台已启动"
             lines = snap["logs"][-10:]
-            self.log_box.configure(state="normal")
-            self.log_box.delete("1.0", "end")
-            self.log_box.insert("end", "\n".join(f"{item['time']} [{item['level']}] {item['message']}" for item in lines))
-            self.log_box.configure(state="disabled")
-            self.log_box.see("end")
+            log_text = "\n".join(f"{item['time']} [{item['level']}] {item['message']}" for item in lines)
+            if not self.log_box.tag_ranges("sel") and self.log_box.get("1.0", "end-1c") != log_text:
+                self.log_box.configure(state="normal")
+                self.log_box.delete("1.0", "end")
+                self.log_box.insert("end", log_text)
+                self.log_box.configure(state="disabled")
+                self.log_box.see("end")
         except Exception as exc:
             self.header_status.configure(text="● 状态读取失败", foreground="#fecaca")
             logging.error("托盘状态窗口刷新失败：%s", exc)
