@@ -495,26 +495,36 @@ class H3CClient:
             self._drop_session(mapped_port)
 
     def _run_command(self, channel: paramiko.Channel, command: str, marker: str | None = None) -> str:
-        channel.send(command + "\n")
-        chunks: list[str] = []
-        started = time.monotonic()
-        last_data = started
         timeout = self.config.get("command_timeout_seconds", 8)
-        while time.monotonic() - started < timeout:
-            if channel.recv_ready():
-                chunks.append(channel.recv(65535).decode("utf-8", errors="replace"))
-                last_data = time.monotonic()
-                text = "".join(chunks)
-                if marker and marker in text and time.monotonic() - last_data >= 0.15:
-                    return text
-            else:
-                text = "".join(chunks)
-                if marker and marker in text and time.monotonic() - last_data >= 0.2:
-                    return text
-                if not marker and text and time.monotonic() - last_data >= 0.35:
-                    return text
-                time.sleep(0.03)
-        return "".join(chunks)
+        previous_timeout = channel.gettimeout()
+        deadline = time.monotonic() + timeout
+        chunks: list[str] = []
+        last_data = time.monotonic()
+        try:
+            channel.settimeout(timeout)
+            channel.sendall(command + "\n")
+            while time.monotonic() < deadline:
+                if channel.recv_ready():
+                    data = channel.recv(65535)
+                    if not data:
+                        raise ConnectionError("SSH 通道已关闭")
+                    chunks.append(data.decode("utf-8", errors="replace"))
+                    last_data = time.monotonic()
+                else:
+                    output = "".join(chunks)
+                    complete = marker in output if marker else bool(
+                        re.search(r"(?:^|[\r\n])<[^<>\r\n]+>\s*$", output)
+                    )
+                    if complete and time.monotonic() - last_data >= 0.2:
+                        return output
+                    if channel.closed:
+                        raise ConnectionError("SSH 通道已关闭")
+                    time.sleep(0.03)
+        except TimeoutError as exc:
+            raise TimeoutError(f"SSH 命令发送超时（{timeout} 秒）") from exc
+        finally:
+            channel.settimeout(previous_timeout)
+        raise TimeoutError(f"SSH 命令回显超时（{timeout} 秒，未确认执行结果）")
 
     def inspect(self, switch: dict[str, Any]) -> SwitchState:
         with self.session_locks[switch["port"]]:
@@ -554,7 +564,7 @@ class H3CClient:
                 for physical_port in range(1, switch["physical_ports"] + 1):
                     lines += [f"interface GigabitEthernet 1/0/{physical_port}", command, "quit"]
                 lines += ["return"]
-                output = self._run_command(channel, "\n".join(lines), marker="<H3C>")
+                output = self._run_command(channel, "\n".join(lines))
                 errors = ("Unrecognized command", "Error", "Failed")
                 if any(marker in output for marker in errors):
                     return False, "交换机返回命令错误"
@@ -1039,7 +1049,7 @@ class Guard:
                         self.daily_reporter.update_repair_result(fault_event_id, "cancelled")
                         return
                     ok, detail = self.h3c.set_poe(switch, direction == "on")
-                    logging.warning("补发 %s 第%s次：%s - %s", state.name, attempt, "成功" if ok else "失败", detail)
+                    logging.warning("[%s] 补发 %s 第%s次：%s - %s", self.config["room"], state.name, attempt, "已返回" if ok else "未确认", detail)
                     stable_count = 0
                     required = settings.get("off_stable_confirmations", 3) if direction == "off" else 1
                     max_checks = settings.get("off_verify_max_checks", 5) if direction == "off" else 1
