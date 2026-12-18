@@ -924,6 +924,7 @@ class Guard:
             states: list[SwitchState] = []
             lag_counts: dict[str, int] = defaultdict(int)
             all_target_confirmations = 0
+            all_off_confirmations = 0
             switch_count = len(self.config["switches"])
             quorum = switch_count // 2 + 1
             while not self.stop_event.is_set():
@@ -971,9 +972,27 @@ class Guard:
                         return
                 else:
                     all_target_confirmations = 0
+                all_switches_off = (
+                    direction == "on"
+                    and switch_count > 0
+                    and len(states) == switch_count
+                    and all(
+                        state.sampled_at >= started and self._reached_target(state, "off")
+                        for state in states
+                    )
+                )
+                all_off_confirmations = all_off_confirmations + 1 if all_switches_off else 0
+                if time.monotonic() >= primary_deadline and all_off_confirmations >= 2:
+                    lagging = states
+                    logging.warning(
+                        "[%s] 上课主窗口已结束，连续两轮确认 %s 台交换机全部关闭，开始补发开启",
+                        self.config["room"], switch_count,
+                    )
+                    break
                 majority_ready = switch_count >= 3 and len(reached) >= quorum
                 small_room_ready = (
                     switch_count <= 2
+                    and not all_switches_off
                     and len(states) == switch_count
                     and all(state.reachable for state in states)
                     and time.monotonic() - event_poll_started >= settings.get("small_room_grace_seconds", 10)
@@ -1008,22 +1027,6 @@ class Guard:
                         self.config["room"], settings.get("extended_observation_seconds", 210),
                     )
                 if now >= final_deadline:
-                    all_switches_off = (
-                        direction == "on"
-                        and switch_count > 0
-                        and len(states) == switch_count
-                        and all(
-                            state.sampled_at >= started and self._reached_target(state, "off")
-                            for state in states
-                        )
-                    )
-                    if all_switches_off:
-                        lagging = states
-                        logging.warning(
-                            "[%s] 上课观察期结束，%s 台交换机仍全部关闭，进入开启补发流程",
-                            self.config["room"], switch_count,
-                        )
-                        break
                     unreachable = [state.name for state in states if not state.reachable]
                     snapshot = {
                         state.name: ("不可达" if not state.reachable else f"{state.enabled_ports}/{state.physical_ports}")
